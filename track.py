@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Daily Habit Tracker — track the 8 daily non-negotiables.
+"""Daily Habit Tracker — 5 daily core habits + 2 weekly habits.
 
 Commands (run from this folder):
     python track.py checkin   ask yes/no for each habit today and save it
-    python track.py today     show today's score and warnings
-    python track.py week      show the last 7 days, streaks and the week score
+    python track.py today     today's core score (out of 5) + weekly progress + warnings
+    python track.py week      last 7 days for core habits, this week for weekly habits
 
-The rule: never skip two days in a row.
+The rules:
+  - The small version counts as done. Tick it and move on.
+  - Never skip a daily core habit two days in a row. This rule does NOT
+    apply to weekly habits — they only need their weekly target.
 """
 
 import csv
@@ -22,8 +25,15 @@ DATA_FILE = HERE / "tracker.csv"
 
 def load_habits():
     with open(HABITS_FILE, encoding="utf-8") as f:
-        data = json.load(f)
-    return data["habits"]
+        return json.load(f)["habits"]
+
+
+def daily_habits(habits):
+    return [h for h in habits if h.get("type", "daily") == "daily"]
+
+
+def weekly_habits(habits):
+    return [h for h in habits if h.get("type") == "weekly"]
 
 
 def load_rows():
@@ -72,8 +82,28 @@ def streak(rows, habit_key, today):
     return count
 
 
+def week_start(today):
+    """Monday of the current week."""
+    return today - timedelta(days=today.weekday())
+
+
+def days_in_week_so_far(today):
+    """Monday to today, for counting weekly habits against their target."""
+    start = week_start(today)
+    return [start + timedelta(days=i) for i in range((today - start).days + 1)]
+
+
+def weekly_count(rows, habit_key, today):
+    return sum(
+        1 for d in days_in_week_so_far(today)
+        if rows_for(rows, d).get(habit_key) == "yes"
+    )
+
+
 def cmd_checkin():
     habits = load_habits()
+    core = daily_habits(habits)
+    weekly = weekly_habits(habits)
     today = date.today()
     rows = load_rows()
     if rows_for(rows, today):
@@ -82,19 +112,26 @@ def cmd_checkin():
             print("Keeping today's check-in as it is.")
             return
         rows = [r for r in rows if r["date"] != today.isoformat()]
-    print(f"Check-in for {today} — answer y or n for each habit.\n")
+    print(f"Check-in for {today} — answer y or n for each habit.")
+    print("Remember: the small version counts as done.\n")
     for habit in habits:
         done = ask_yes_no(habit["name"])
         rows.append({"date": today.isoformat(), "habit": habit["key"], "done": done})
     save_rows(rows)
-    done_count = sum(
-        1 for r in rows if r["date"] == today.isoformat() and r["done"] == "yes"
+    done_core = sum(
+        1 for r in rows if r["date"] == today.isoformat()
+        and r["habit"] in {h["key"] for h in core} and r["done"] == "yes"
     )
-    print(f"\nSaved. Today: {done_count}/{len(habits)} done.")
+    print(f"\nSaved. Today: {done_core}/{len(core)} core done.")
+    done_weekly = [h for h in weekly if rows_for(rows, today).get(h["key"]) == "yes"]
+    if done_weekly:
+        print("Weekly today: " + ", ".join(h["name"] for h in done_weekly))
 
 
 def cmd_today():
     habits = load_habits()
+    core = daily_habits(habits)
+    weekly = weekly_habits(habits)
     rows = load_rows()
     today = date.today()
     yesterday = today - timedelta(days=1)
@@ -107,16 +144,23 @@ def cmd_today():
         print(f"No check-in for today ({today}) yet.")
         print("Run: python track.py checkin")
     else:
-        done = [h for h in habits if t.get(h["key"]) == "yes"]
-        missed = [h for h in habits if t.get(h["key"]) == "no"]
-        print(f"Today ({today}): {len(done)}/{len(habits)} done")
+        done = [h for h in core if t.get(h["key"]) == "yes"]
+        missed = [h for h in core if t.get(h["key"]) == "no"]
+        print(f"Today ({today}): {len(done)}/{len(core)} core done")
         if done:
             print("Done: " + ", ".join(h["name"] for h in done))
         if missed:
             print("Missed: " + ", ".join(h["name"] for h in missed))
 
-    # Warnings from yesterday — the never-twice rule.
-    for h in habits:
+    # This week's progress on the weekly habits (they don't affect the score).
+    if weekly:
+        print("This week:")
+        for h in weekly:
+            count = weekly_count(rows, h["key"], today)
+            print(f"  {h['name']}: {count}/{h['target_per_week']}")
+
+    # Warnings from yesterday — the never-twice rule, daily core habits only.
+    for h in core:
         key = h["key"]
         if y.get(key) == "no" and b.get(key) == "no":
             print(f"RULE BROKEN: {h['name']} — missed two days in a row.")
@@ -129,19 +173,27 @@ def cmd_today():
 
 def cmd_week():
     habits = load_habits()
+    core = daily_habits(habits)
+    weekly = weekly_habits(habits)
     rows = load_rows()
     today = date.today()
     days = [today - timedelta(days=i) for i in range(6, -1, -1)]
     print(f"Last 7 days: {days[0]} to {days[-1]}")
     total_yes = 0
-    for h in habits:
+    for h in core:
         count = sum(
             1 for d in days if rows_for(rows, d).get(h["key"]) == "yes"
         )
         total_yes += count
         s = streak(rows, h["key"], today)
         print(f"{h['name']}: {count}/7  (streak {s})")
-    print(f"Week score: {total_yes}/{7 * len(habits)}")
+    print(f"Core score: {total_yes}/{7 * len(core)}")
+    if weekly:
+        start = week_start(today)
+        print(f"This week ({start} to {today}):")
+        for h in weekly:
+            count = weekly_count(rows, h["key"], today)
+            print(f"  {h['name']}: {count}/{h['target_per_week']}")
 
 
 def main():
